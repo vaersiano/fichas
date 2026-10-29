@@ -675,7 +675,7 @@ const listaMaestraIncidencias = [
     "166 - El cambio de uso reflejado en SIGPAC ha sido informado por parte de la Consejería con competencia en medio ambiente como no autorizado",
     "167 - Pino inoculado con níscalo",
     "168 - Pastos leñosos sin mayoría herbácea",
-    "169 - Pino para production de piñones",
+    "169 - Pino para producción de piñones",
     "170 - Visto en campo 2019",
     "171 - Uso SIGPAC estudiado por Control Teledetección 2019",
     "173 - Actividad agraria comprobada 2016",
@@ -1033,6 +1033,7 @@ async function buscarSIGPAC(){
 
     try{
         const response = await fetch(url);
+        if(!response.ok) throw new Error("Error en servicio SIGPAC (" + response.status + ")");
         const geojson = await response.json();
 
         if(recintoLayer){ map.removeLayer(recintoLayer); }
@@ -1058,40 +1059,138 @@ async function buscarSIGPAC(){
     }
 }
 
+// ===== Utilidades para importar XML / WKT =====
+
+// Lee el buffer respetando la codificación declarada (ISO-8859-1, windows-1252, UTF-8, UTF-16...)
+function decodificarXML(buffer) {
+    const bytes = new Uint8Array(buffer);
+    if (bytes[0] === 0xFF && bytes[1] === 0xFE) return new TextDecoder("utf-16le").decode(bytes);
+    if (bytes[0] === 0xFE && bytes[1] === 0xFF) return new TextDecoder("utf-16be").decode(bytes);
+    const cabecera = new TextDecoder("windows-1252").decode(bytes.slice(0, 200));
+    const m = cabecera.match(/encoding\s*=\s*["']([^"']+)["']/i);
+    const enc = m ? m[1].trim() : "utf-8";
+    try {
+        return new TextDecoder(enc, { fatal: true }).decode(bytes);
+    } catch (err) {
+        // Declara UTF-8 pero no lo es (o codificación desconocida): se recurre a windows-1252
+        return new TextDecoder("windows-1252").decode(bytes);
+    }
+}
+
+// Busca elementos por nombre ignorando mayúsculas y prefijos de namespace
+function elementosPorNombre(raiz, nombre) {
+    const obj = nombre.toUpperCase();
+    return Array.from(raiz.getElementsByTagName("*")).filter(el => (el.localName || el.nodeName).toUpperCase() === obj);
+}
+
+function valorCampo(raiz, nombre) {
+    const el = elementosPorNombre(raiz, nombre)[0];
+    if (el) return el.textContent.trim();
+    for (const a of Array.from(raiz.attributes || [])) {
+        if (a.name.toUpperCase() === nombre.toUpperCase()) return a.value.trim();
+    }
+    return "";
+}
+
+// Número con formato español: "1234,56" / "1.234,56" / "1234.56"
+function numeroES(txt) {
+    if (txt === undefined || txt === null) return NaN;
+    let s = String(txt).trim().replace(/\s/g, "");
+    if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+    return parseFloat(s);
+}
+
+// "046" -> "46"; vacío -> valor por defecto
+function normalizarCodigo(v, def) {
+    v = (v || "").trim();
+    if (v === "") return def;
+    return /^\d+$/.test(v) ? String(parseInt(v, 10)) : v;
+}
+
+function parsearAnilloWKT(txt) {
+    const pts = [];
+    txt.split(",").forEach(par => {
+        const t = par.trim().split(/\s+/);
+        if (t.length >= 2) {
+            const x = parseFloat(t[0]), y = parseFloat(t[1]);
+            if (isFinite(x) && isFinite(y)) pts.push([x, y]);
+        }
+    });
+    return pts;
+}
+
+// Soporta POLYGON y MULTIPOLYGON, con huecos, con/sin Z y prefijo SRID=...;
+// Devuelve: array de polígonos -> array de anillos -> array de [x, y]
+function parsearWKT(wkt) {
+    const txt = wkt.replace(/^\s*SRID=\d+;/i, "").trim();
+    const tipo = ((txt.match(/[A-Za-z]+/) || [""])[0]).toUpperCase();
+    if (tipo !== "POLYGON" && tipo !== "MULTIPOLYGON") return [];
+    const base = tipo === "MULTIPOLYGON" ? 3 : 2; // profundidad de paréntesis de los anillos
+    const poligonos = [];
+    let depth = 0, buf = "", anillos = null;
+    for (const ch of txt) {
+        if (ch === "(") {
+            depth++;
+            if (depth === base - 1) anillos = [];
+            buf = "";
+        } else if (ch === ")") {
+            if (depth === base) {
+                const a = parsearAnilloWKT(buf);
+                if (a.length > 0) anillos.push(a);
+            } else if (depth === base - 1) {
+                if (anillos && anillos.length > 0) poligonos.push(anillos);
+                anillos = null;
+            }
+            depth--;
+            buf = "";
+        } else if (depth === base) {
+            buf += ch;
+        }
+    }
+    return poligonos;
+}
+
+// Convierte [x,y] a [lat,lon]. Si ya parecen grados se usan tal cual; si no, ETRS89 UTM 30N
+function aLatLng(p) {
+    const x = p[0], y = p[1];
+    if (Math.abs(x) <= 180 && Math.abs(y) <= 90) return [y, x];
+    const ll = proj4("EPSG:25830", "EPSG:4326", [x, y]);
+    return [ll[1], ll[0]];
+}
+
 function cargarXML(event) {
-    let file = event.target.files[0];
+    const file = event.target.files[0];
     if (!file) return;
 
-    let reader = new FileReader();
+    const reader = new FileReader();
     reader.onload = function(e) {
         try {
-            let parser = new DOMParser();
-            let xmlDoc = parser.parseFromString(e.target.result, "text/xml");
-            
-            let lineas = xmlDoc.getElementsByTagName("LINEA_DECLARACION");
-            if (lineas.length === 0) {
-                alert("El archivo XML no contiene líneas de declaración válidas.");
+            const texto = decodificarXML(e.target.result);
+            const xmlDoc = new DOMParser().parseFromString(texto, "text/xml");
+
+            const errorParseo = elementosPorNombre(xmlDoc, "parsererror")[0];
+            if (errorParseo) {
+                console.error(errorParseo.textContent);
+                alert("El XML no está bien formado:\n" + errorParseo.textContent.trim().slice(0, 250));
                 return;
             }
 
-            let primeraLinea = lineas[0];
-            let provNode = primeraLinea.getElementsByTagName("PROV")[0];
-            let munCatNode = primeraLinea.getElementsByTagName("MUN_CAT")[0];
-            let agregadoNode = primeraLinea.getElementsByTagName("AGREGADO")[0];
-            let zonaNode = primeraLinea.getElementsByTagName("ZONA")[0];
-            let poligonoNode = primeraLinea.getElementsByTagName("POLIGONO")[0];
-            let parcelaNode = primeraLinea.getElementsByTagName("PARCELA")[0];
-            let recintoNode = primeraLinea.getElementsByTagName("RECINTO")[0];
-            let parcelaAgricolaNode = primeraLinea.getElementsByTagName("PARCELA_AGRICOLA")[0];
+            const lineas = elementosPorNombre(xmlDoc, "LINEA_DECLARACION");
+            if (lineas.length === 0) {
+                alert("El archivo XML no contiene líneas de declaración válidas (etiqueta LINEA_DECLARACION).");
+                return;
+            }
 
-            let valProv = provNode ? provNode.textContent.trim() : "";
-            let valMun = munCatNode ? munCatNode.textContent.trim() : "";
-            let valAgregado = agregadoNode ? agregadoNode.textContent.trim() : "0";
-            let valZona = zonaNode ? zonaNode.textContent.trim() : "0";
-            let valPoligono = poligonoNode ? poligonoNode.textContent.trim() : "";
-            let valParcela = parcelaNode ? parcelaNode.textContent.trim() : "";
-            let valRecinto = recintoNode ? recintoNode.textContent.trim() : "";
-            let valUso = parcelaAgricolaNode ? parcelaAgricolaNode.textContent.trim() : "";
+            // --- Referencia SIGPAC (primera línea) ---
+            const l0 = lineas[0];
+            const valProv = normalizarCodigo(valorCampo(l0, "PROV"), "");
+            const valMun = normalizarCodigo(valorCampo(l0, "MUN_CAT") || valorCampo(l0, "MUN"), "");
+            const valAgregado = normalizarCodigo(valorCampo(l0, "AGREGADO"), "0");
+            const valZona = normalizarCodigo(valorCampo(l0, "ZONA"), "0");
+            const valPoligono = normalizarCodigo(valorCampo(l0, "POLIGONO"), "");
+            const valParcela = normalizarCodigo(valorCampo(l0, "PARCELA"), "");
+            const valRecinto = normalizarCodigo(valorCampo(l0, "RECINTO"), "");
+            const valUso = valorCampo(l0, "PARCELA_AGRICOLA");
 
             document.getElementById("provincia").textContent = valProv;
             document.getElementById("municipio").textContent = valMun;
@@ -1101,40 +1200,29 @@ function cargarXML(event) {
             document.getElementById("parcela").textContent = valParcela;
             document.getElementById("recinto").textContent = valRecinto;
             document.getElementById("uso").textContent = valUso;
+            document.getElementById("coefreg").textContent = "";
 
             document.getElementById("referencia").value = `${valProv}-${valMun}-${valAgregado}-${valZona}-${valPoligono}-${valParcela}-${valRecinto}`;
 
-            let sumaSuperficie = 0;
-            for (let k = 0; k < lineas.length; k++) {
-                let superficieNode = lineas[k].getElementsByTagName("DN_SURFACE")[0];
-                if (superficieNode) {
-                    let num = parseFloat(superficieNode.textContent.trim());
-                    if (!isNaN(num)) {
-                        sumaSuperficie += num;
-                    }
-                }
-            }
-            document.getElementById("superficie").textContent = sumaSuperficie > 0 ? (sumaSuperficie / 10000).toFixed(4) : "";
-
+            // --- Limpiar capas anteriores ---
+            if (recintoLayer) { map.removeLayer(recintoLayer); recintoLayer = null; }
             drawnItems.clearLayers();
 
-            let colorSeleccionado = document.getElementById("colorElemento").value;
-            let opacidadSeleccionada = parseFloat(document.getElementById("opacidadElemento").value);
+            const colorSeleccionado = document.getElementById("colorElemento").value;
+            const opacidadSeleccionada = parseFloat(document.getElementById("opacidadElemento").value);
 
-            let arrayParcelas = [];
-            let arrayObservaciones = [];
+            let sumaSuperficie = 0;
+            let geometrias = 0;
+            const sinGeometria = [];
+            const arrayObservaciones = [];
 
-            for (let i = 0; i < lineas.length; i++) {
-                let wktNode = lineas[i].getElementsByTagName("WKT")[0];
-                let parcelaAgriNode = lineas[i].getElementsByTagName("PARCELA_AGRICOLA")[0];
-                let dnSurfaceNode = lineas[i].getElementsByTagName("DN_SURFACE")[0];
+            lineas.forEach((linea, i) => {
+                const etiquetaTexto = valorCampo(linea, "PARCELA_AGRICOLA");
+                const superficieTexto = valorCampo(linea, "DN_SURFACE");
+                const wktTexto = valorCampo(linea, "WKT");
 
-                let etiquetaTexto = parcelaAgriNode ? parcelaAgriNode.textContent.trim() : "";
-                let superficieTexto = dnSurfaceNode ? dnSurfaceNode.textContent.trim() : "";
-
-                if (etiquetaTexto) {
-                    arrayParcelas.push(etiquetaTexto);
-                }
+                const sup = numeroES(superficieTexto);
+                if (!isNaN(sup)) sumaSuperficie += sup;
 
                 if (etiquetaTexto && superficieTexto) {
                     arrayObservaciones.push(etiquetaTexto + " " + superficieTexto + " m2");
@@ -1142,60 +1230,52 @@ function cargarXML(event) {
                     arrayObservaciones.push(etiquetaTexto + " m2");
                 }
 
-                if (!wktNode) continue;
-                let wktText = wktNode.textContent;
-
-                let matches = wktText.match(/\(\(([^)]+)\)\)/);
-                if (!matches) continue;
-
-                let puntosStr = matches[1].split(",");
-                let latLngs = [];
-
-                for (let j = 0; j < puntosStr.length; j++) {
-                    let parts = puntosStr[j].trim().split(/\s+/);
-                    if (parts.length >= 2) {
-                        let x = parseFloat(parts[0]);
-                        let y = parseFloat(parts[1]);
-                        
-                        let lonLat = proj4("EPSG:25830", "EPSG:4326", [x, y]);
-                        latLngs.push([lonLat[1], lonLat[0]]);
-                    }
+                const poligonos = wktTexto ? parsearWKT(wktTexto) : [];
+                if (poligonos.length === 0) {
+                    sinGeometria.push(i + 1);
+                    return;
                 }
 
-                if (latLngs.length > 0) {
-                    let polygon = L.polygon(latLngs, { 
-                        color: colorSeleccionado, 
-                        weight: 3, 
-                        fillColor: colorSeleccionado, 
-                        fillOpacity: opacidadSeleccionada 
+                const latLngs = poligonos.map(anillos => anillos.map(anillo => anillo.map(aLatLng)));
+                const polygon = L.polygon(latLngs.length === 1 ? latLngs[0] : latLngs, {
+                    color: colorSeleccionado,
+                    weight: 3,
+                    fillColor: colorSeleccionado,
+                    fillOpacity: opacidadSeleccionada
+                });
+
+                if (etiquetaTexto !== "") {
+                    polygon.bindTooltip(etiquetaTexto, {
+                        permanent: true,
+                        direction: 'center',
+                        className: 'etiqueta-texto-mapa'
                     });
-                    
-                    if (etiquetaTexto !== "") {
-                        polygon.bindTooltip(etiquetaTexto, {
-                            permanent: true,
-                            direction: 'center',
-                            className: 'etiqueta-texto-mapa'
-                        });
-                    }
-
-                    configurarEventosCapa(polygon);
-                    drawnItems.addLayer(polygon);
                 }
-            }
 
+                configurarEventosCapa(polygon);
+                drawnItems.addLayer(polygon);
+                geometrias++;
+            });
+
+            document.getElementById("superficie").textContent = sumaSuperficie > 0 ? (sumaSuperficie / 10000).toFixed(4) : "";
             document.getElementById("txtObservaciones").value = arrayObservaciones.join(", ");
 
-            if (drawnItems.getLayers().length > 0) {
+            if (geometrias > 0) {
                 map.invalidateSize();
                 map.fitBounds(drawnItems.getBounds(), { padding: [20, 20] });
             }
-            alert("XML cargado, datos recuperados de la primera línea, superficies sumadas/convertidas y geometrías convertidas correctamente.");
+
+            let msg = `XML cargado: ${lineas.length} línea(s), ${geometrias} geometría(s) dibujada(s).`;
+            if (sinGeometria.length > 0) {
+                msg += `\nLíneas sin geometría WKT válida: ${sinGeometria.join(", ")}.`;
+            }
+            alert(msg);
         } catch (err) {
             console.error(err);
-            alert("Error al procesar el archivo XML.");
+            alert("Error al procesar el archivo XML: " + err.message);
         }
     };
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
     event.target.value = "";
 }
 
