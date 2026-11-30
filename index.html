@@ -573,40 +573,26 @@ textarea {
 <script>
 // Listas Maestras
 const listaMaestraUsos = [
-"CA - VIALES",
-"CF - Asociación Cítricos-Frutales",
-"CI - CITRICOS",
-"CO - CONTORNO OLIVAR",
-"CS - Asociación Cítricos-Frutales de cáscara",
-"CV - Asociación Cítricos-Viñedo",
-"ED - EDIFICACIONES",
-"EP - ELEMENTO DEL PAISAJE",
-"FF - Asociación Frutales-Frutales de cáscara",
-"FL - FRUTOS SECOS Y OLIVAR",
-"FO - FORESTAL",
-"FS - FRUTOS SECOS",
-"FV - FRUTOS SECOS Y VIÑEDO",
-"FY - FRUTALES",
-"IM - IMPRODUCTIVOS",
-"IS - ISLAS",
-"IV - INVERNADEROS Y CULTIVOS BAJO PLASTICO",
-"MT - MATORRAL",
-"OC - Asociación Olivar-Cítricos",
-"OF - OLIVAR -  FRUTAL",
-"OP - Otros cultivos Permanentes",
-"OV - OLIVAR",
-"PA - PASTO CON ARBOLADO",
-"PR - PASTO ARBUSTIVO",
-"PS - PASTIZAL",
-"TA - TIERRAS ARABLES",
-"TH - HUERTA",
-"VF - VIÑEDO – FRUTAL",
-"VI - VIÑEDO",
-"VO - VIÑEDO – OLIVAR",
-"ZC - ZONA CONCENTRADA NO INCLUIDA EN LA ORTOF",
-"ZU - ZONA URBANA",
-"ZV - ZONA CENSURADA"
-
+    "TA - Tierras Arables",
+    "TH - Huerta",
+    "CS - Cítricos",
+    "FY - Frutales",
+    "OV - Olivar",
+    "VI - Viñedo",
+    "FS - Frutos Secos",
+    "FL - Frutos Secos y Olivar",
+    "CI - Cítricos e Invernaderos",
+    "IV - Invernaderos y cultivos bajo cubierta",
+    "FO - Forestal",
+    "PA - Pastizal",
+    "PR - Pastizal con Arbolado",
+    "PS - Pastizal con Matorral",
+    "AG - Aguas Continentales",
+    "ED - Edificaciones",
+    "ZU - Zona Urbana",
+    "IM - Improductivo",
+    "CA - Caminos",
+    "ZC - Zona de Concentración Parcelaria"
 ];
 
 const listaMaestraRegadio = [
@@ -858,6 +844,16 @@ window.onclick = function(event) {
 // Registrar proyección ETRS89 UTM Huso 30 (EPSG:25830)
 proj4.defs("EPSG:25830","+proj=utm +zone=30 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs");
 
+// Parche: Leaflet.Draw 1.0.4 lanza "type is not defined" en readableArea al dibujar
+// polígonos/rectángulos con Leaflet 1.9. Se sustituye por una versión propia.
+if (L.GeometryUtil) {
+    L.GeometryUtil.readableArea = function (area) {
+        return area >= 10000
+            ? (area / 10000).toFixed(2) + " ha"
+            : Math.round(area) + " m²";
+    };
+}
+
 // Inicializar fecha
 const hoy = new Date();
 const dia = String(hoy.getDate()).padStart(2, '0');
@@ -969,20 +965,62 @@ window.aplicarEstiloACapaSeleccionada = function() {
     }
 };
 
+// ---------------------------------------------------------------
+// Observaciones de figuras dibujadas (denominación + m²)
+// ---------------------------------------------------------------
+function anadirObservacion(texto) {
+    const ta = document.getElementById("txtObservaciones");
+    const actual = ta.value.trim();
+    ta.value = actual !== "" ? actual + ", " + texto : texto;
+}
+
+function quitarObservacion(texto) {
+    const ta = document.getElementById("txtObservaciones");
+    let v = ta.value;
+    if (v === texto) {
+        v = "";
+    } else if (v.startsWith(texto + ", ")) {
+        v = v.slice(texto.length + 2);
+    } else if (v.endsWith(", " + texto)) {
+        v = v.slice(0, -(texto.length + 2));
+    } else {
+        v = v.replace(", " + texto, "").replace(texto + ", ", "");
+    }
+    ta.value = v;
+}
+
+function calcularObservacionFigura(layer) {
+    const denominacion = layer._denominacion || "Sin denominación";
+    const anillo = layer.getLatLngs()[0];
+    const m2 = Math.round(L.GeometryUtil.geodesicArea(anillo));
+    return `${denominacion}: ${m2} m²`;
+}
+
 map.on(L.Draw.Event.CREATED, function (e) {
     let layer = e.layer;
     aplicarEstiloLayer(layer);
     configurarEventosCapa(layer);
     drawnItems.addLayer(layer);
 
+    // Polígonos y rectángulos (el rectángulo de Leaflet.Draw hereda de L.Polygon)
+    const esPoligono = layer instanceof L.Polygon;
+
     setTimeout(() => {
-        let textoEtiqueta = prompt("Introduce un texto o etiqueta para esta figura (opcional):", "");
-        if (textoEtiqueta && textoEtiqueta.trim() !== "") {
-            layer.bindTooltip(textoEtiqueta.trim(), {
+        let texto = prompt("Introduce una denominación para esta figura:", "");
+        texto = (texto || "").trim();
+
+        if (texto !== "") {
+            layer.bindTooltip(texto, {
                 permanent: true,
                 direction: 'center',
                 className: 'etiqueta-texto-mapa'
             });
+        }
+
+        if (esPoligono) {
+            layer._denominacion = texto;
+            layer._obsTexto = calcularObservacionFigura(layer);
+            anadirObservacion(layer._obsTexto);
         }
     }, 150);
 });
@@ -990,6 +1028,20 @@ map.on(L.Draw.Event.CREATED, function (e) {
 map.on(L.Draw.Event.EDITED, function (e) {
     e.layers.eachLayer(function (layer) {
         aplicarEstiloLayer(layer);
+        if (layer instanceof L.Polygon && layer._obsTexto) {
+            quitarObservacion(layer._obsTexto);
+            layer._obsTexto = calcularObservacionFigura(layer);
+            anadirObservacion(layer._obsTexto);
+        }
+    });
+});
+
+map.on(L.Draw.Event.DELETED, function (e) {
+    e.layers.eachLayer(function (layer) {
+        if (layer._obsTexto) {
+            quitarObservacion(layer._obsTexto);
+            layer._obsTexto = null;
+        }
     });
 });
 
@@ -1028,13 +1080,10 @@ function aplicarEstiloLayer(layer) {
 
 let recintoLayer = null;
 
-async function buscarSIGPAC(){
-    const referencia = document.getElementById("referencia").value.trim();
-    if(!referencia){ alert("Introduce una referencia"); return; }
-
-    const p = referencia.split("-");
-    if(p.length !== 7){ alert("Formato válido:\n46-222-0-0-1-1-1"); return; }
-
+// ---------------------------------------------------------------
+// Consulta SIGPAC (compartida por búsqueda manual y por lotes)
+// ---------------------------------------------------------------
+async function cargarRecinto(p) {
     document.getElementById("provincia").textContent = p[0];
     document.getElementById("municipio").textContent = p[1];
     document.getElementById("agregado").textContent = p[2];
@@ -1045,166 +1094,180 @@ async function buscarSIGPAC(){
 
     const url = `https://sigpac-hubcloud.es/servicioconsultassigpac/query/recinfo/${p[0]}/${p[1]}/${p[2]}/${p[3]}/${p[4]}/${p[5]}/${p[6]}.geojson`;
 
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Error en servicio SIGPAC (" + response.status + ")");
+    const geojson = await response.json();
+
+    if (recintoLayer) { map.removeLayer(recintoLayer); }
+
+    recintoLayer = L.geoJSON(geojson, {
+        color: "red",
+        weight: 3,
+        fillColor: "red",
+        fillOpacity: 0.15
+    }).addTo(map);
+
+    map.invalidateSize();
+    map.fitBounds(recintoLayer.getBounds(), { padding: [20, 20] });
+
+    const props = geojson.features?.[0]?.properties || {};
+    document.getElementById("uso").textContent = props.uso_sigpac || props.uso || "";
+
+    // Superficie: si el servicio no devuelve "superficie" en ha, se usa dn_surface (m2) convertido
+    let sup = props.superficie;
+    if (sup === undefined && props.dn_surface !== undefined) {
+        let n = parseFloat(props.dn_surface);
+        if (!isNaN(n)) sup = (n / 10000).toFixed(4);
+    }
+    document.getElementById("superficie").textContent = sup !== undefined ? sup : "";
+    document.getElementById("coefreg").textContent = props.coef_regadio !== undefined ? props.coef_regadio : (props.coefreg || "0");
+}
+
+async function buscarSIGPAC(){
+    const referencia = document.getElementById("referencia").value.trim();
+    if(!referencia){ alert("Introduce una referencia"); return; }
+
+    const p = referencia.split("-").map(x => x.trim());
+    if(p.length !== 7){ alert("Formato válido:\n46-222-0-0-1-1-1"); return; }
+
     try{
-        const response = await fetch(url);
-        if(!response.ok) throw new Error("Error en servicio SIGPAC (" + response.status + ")");
-        const geojson = await response.json();
-
-        if(recintoLayer){ map.removeLayer(recintoLayer); }
-
-        recintoLayer = L.geoJSON(geojson, {
-            color: "red",
-            weight: 3,
-            fillColor: "red",
-            fillOpacity: 0.15
-        }).addTo(map);
-
-        map.invalidateSize();
-        map.fitBounds(recintoLayer.getBounds(), { padding: [20, 20] });
-
-        const props = geojson.features?.[0]?.properties || {};
-        document.getElementById("uso").textContent = props.uso_sigpac || props.uso || "";
-        document.getElementById("superficie").textContent = props.superficie !== undefined ? props.superficie : "";
-        document.getElementById("coefreg").textContent = props.coef_regadio !== undefined ? props.coef_regadio : (props.coefreg || "0");
-
+        await cargarRecinto(p);
     } catch(error){
         console.error(error);
         alert("No se ha podido obtener el recinto SIGPAC");
     }
 }
 
-// ===== Utilidades para importar XML / WKT =====
+// ---------------------------------------------------------------
+// Utilidades XML / WKT
+// ---------------------------------------------------------------
 
-// Lee el buffer respetando la codificación declarada (ISO-8859-1, windows-1252, UTF-8, UTF-16...)
+// Busca nodos por nombre local, sin distinguir mayúsculas ni prefijos de namespace
+function buscarNodos(raiz, nombre) {
+    const objetivo = nombre.toUpperCase();
+    const todos = raiz.getElementsByTagName("*");
+    const out = [];
+    for (let i = 0; i < todos.length; i++) {
+        const n = todos[i].localName || todos[i].nodeName;
+        if (n.toUpperCase() === objetivo) out.push(todos[i]);
+    }
+    return out;
+}
+
+function textoNodo(raiz, nombre) {
+    const n = buscarNodos(raiz, nombre)[0];
+    return n ? n.textContent.trim() : "";
+}
+
+function aNumero(t) {
+    // Admite coma decimal ("1234,56")
+    return parseFloat(String(t).trim().replace(",", "."));
+}
+
+// Decodifica el XML respetando el encoding declarado (UTF-8, ISO-8859-1, windows-1252...)
 function decodificarXML(buffer) {
-    const bytes = new Uint8Array(buffer);
-    if (bytes[0] === 0xFF && bytes[1] === 0xFE) return new TextDecoder("utf-16le").decode(bytes);
-    if (bytes[0] === 0xFE && bytes[1] === 0xFF) return new TextDecoder("utf-16be").decode(bytes);
-    const cabecera = new TextDecoder("windows-1252").decode(bytes.slice(0, 200));
+    const cabecera = new TextDecoder("utf-8").decode(buffer.slice(0, 200));
     const m = cabecera.match(/encoding\s*=\s*["']([^"']+)["']/i);
-    const enc = m ? m[1].trim() : "utf-8";
+    const codif = m ? m[1].toLowerCase() : "utf-8";
     try {
-        return new TextDecoder(enc, { fatal: true }).decode(bytes);
-    } catch (err) {
-        // Declara UTF-8 pero no lo es (o codificación desconocida): se recurre a windows-1252
-        return new TextDecoder("windows-1252").decode(bytes);
+        return new TextDecoder(codif).decode(buffer);
+    } catch (e) {
+        return new TextDecoder("utf-8").decode(buffer);
     }
 }
 
-// Busca elementos por nombre ignorando mayúsculas y prefijos de namespace
-function elementosPorNombre(raiz, nombre) {
-    const obj = nombre.toUpperCase();
-    return Array.from(raiz.getElementsByTagName("*")).filter(el => (el.localName || el.nodeName).toUpperCase() === obj);
-}
+// Parser WKT: devuelve una lista de polígonos; cada polígono es una lista de anillos;
+// cada anillo es una lista de [x, y]. Soporta POLYGON y MULTIPOLYGON (con huecos).
+function extraerPoligonosWKT(wkt) {
+    const s = wkt.replace(/^\s*SRID=\d+;/i, "").trim();
+    const m = s.match(/^([A-Za-z]+)\s*(?:ZM|Z|M)?\s*(\([\s\S]*\))\s*$/);
+    if (!m) return [];
+    const tipo = m[1].toUpperCase();
+    const str = m[2];
+    let i = 0;
 
-function valorCampo(raiz, nombre) {
-    const el = elementosPorNombre(raiz, nombre)[0];
-    if (el) return el.textContent.trim();
-    for (const a of Array.from(raiz.attributes || [])) {
-        if (a.name.toUpperCase() === nombre.toUpperCase()) return a.value.trim();
+    function punto(buf) {
+        const v = buf.trim().split(/\s+/).map(Number);
+        return (v.length >= 2 && !isNaN(v[0]) && !isNaN(v[1])) ? [v[0], v[1]] : null;
     }
-    return "";
-}
 
-// Número con formato español: "1234,56" / "1.234,56" / "1234.56"
-function numeroES(txt) {
-    if (txt === undefined || txt === null) return NaN;
-    let s = String(txt).trim().replace(/\s/g, "");
-    if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
-    return parseFloat(s);
-}
-
-// "046" -> "46"; vacío -> valor por defecto
-function normalizarCodigo(v, def) {
-    v = (v || "").trim();
-    if (v === "") return def;
-    return /^\d+$/.test(v) ? String(parseInt(v, 10)) : v;
-}
-
-function parsearAnilloWKT(txt) {
-    const pts = [];
-    txt.split(",").forEach(par => {
-        const t = par.trim().split(/\s+/);
-        if (t.length >= 2) {
-            const x = parseFloat(t[0]), y = parseFloat(t[1]);
-            if (isFinite(x) && isFinite(y)) pts.push([x, y]);
-        }
-    });
-    return pts;
-}
-
-// Soporta POLYGON y MULTIPOLYGON, con huecos, con/sin Z y prefijo SRID=...;
-// Devuelve: array de polígonos -> array de anillos -> array de [x, y]
-function parsearWKT(wkt) {
-    const txt = wkt.replace(/^\s*SRID=\d+;/i, "").trim();
-    const tipo = ((txt.match(/[A-Za-z]+/) || [""])[0]).toUpperCase();
-    if (tipo !== "POLYGON" && tipo !== "MULTIPOLYGON") return [];
-    const base = tipo === "MULTIPOLYGON" ? 3 : 2; // profundidad de paréntesis de los anillos
-    const poligonos = [];
-    let depth = 0, buf = "", anillos = null;
-    for (const ch of txt) {
-        if (ch === "(") {
-            depth++;
-            if (depth === base - 1) anillos = [];
-            buf = "";
-        } else if (ch === ")") {
-            if (depth === base) {
-                const a = parsearAnilloWKT(buf);
-                if (a.length > 0) anillos.push(a);
-            } else if (depth === base - 1) {
-                if (anillos && anillos.length > 0) poligonos.push(anillos);
-                anillos = null;
+    function leer() {
+        i++; // salta "("
+        const items = [];
+        let buf = "";
+        while (i < str.length) {
+            const c = str[i];
+            if (c === "(") {
+                items.push(leer());
+            } else if (c === ")") {
+                if (buf.trim()) { const pt = punto(buf); if (pt) items.push(pt); }
+                i++;
+                return items;
+            } else if (c === ",") {
+                if (buf.trim()) { const pt = punto(buf); if (pt) items.push(pt); }
+                buf = "";
+                i++;
+            } else {
+                buf += c;
+                i++;
             }
-            depth--;
-            buf = "";
-        } else if (depth === base) {
-            buf += ch;
         }
+        return items;
     }
-    return poligonos;
+
+    const estructura = leer();
+    if (tipo === "POLYGON") return [estructura];
+    if (tipo === "MULTIPOLYGON") return estructura;
+    return [];
 }
 
-// Convierte [x,y] a [lat,lon]. Si ya parecen grados se usan tal cual; si no, ETRS89 UTM 30N
-function aLatLng(p) {
-    const x = p[0], y = p[1];
+// Convierte [x, y] a [lat, lon]. Si ya son grados se respetan; si no, se asume UTM 30N (EPSG:25830)
+function convertirCoord(par) {
+    const x = par[0], y = par[1];
     if (Math.abs(x) <= 180 && Math.abs(y) <= 90) return [y, x];
     const ll = proj4("EPSG:25830", "EPSG:4326", [x, y]);
     return [ll[1], ll[0]];
 }
 
 function cargarXML(event) {
-    const file = event.target.files[0];
+    let file = event.target.files[0];
     if (!file) return;
 
-    const reader = new FileReader();
+    let reader = new FileReader();
     reader.onload = function(e) {
         try {
-            const texto = decodificarXML(e.target.result);
-            const xmlDoc = new DOMParser().parseFromString(texto, "text/xml");
+            let texto = decodificarXML(e.target.result).replace(/^\uFEFF/, "").trim();
+            let xmlDoc = new DOMParser().parseFromString(texto, "text/xml");
 
-            const errorParseo = elementosPorNombre(xmlDoc, "parsererror")[0];
-            if (errorParseo) {
-                console.error(errorParseo.textContent);
-                alert("El XML no está bien formado:\n" + errorParseo.textContent.trim().slice(0, 250));
+            if (xmlDoc.getElementsByTagName("parsererror").length > 0) {
+                alert("El archivo XML no está bien formado y no se puede leer.");
                 return;
             }
 
-            const lineas = elementosPorNombre(xmlDoc, "LINEA_DECLARACION");
+            let lineas = buscarNodos(xmlDoc, "LINEA_DECLARACION");
             if (lineas.length === 0) {
-                alert("El archivo XML no contiene líneas de declaración válidas (etiqueta LINEA_DECLARACION).");
+                alert("El archivo XML no contiene líneas de declaración válidas.");
                 return;
             }
 
-            // --- Referencia SIGPAC (primera línea) ---
-            const l0 = lineas[0];
-            const valProv = normalizarCodigo(valorCampo(l0, "PROV"), "");
-            const valMun = normalizarCodigo(valorCampo(l0, "MUN_CAT") || valorCampo(l0, "MUN"), "");
-            const valAgregado = normalizarCodigo(valorCampo(l0, "AGREGADO"), "0");
-            const valZona = normalizarCodigo(valorCampo(l0, "ZONA"), "0");
-            const valPoligono = normalizarCodigo(valorCampo(l0, "POLIGONO"), "");
-            const valParcela = normalizarCodigo(valorCampo(l0, "PARCELA"), "");
-            const valRecinto = normalizarCodigo(valorCampo(l0, "RECINTO"), "");
-            const valUso = valorCampo(l0, "PARCELA_AGRICOLA");
+            let primeraLinea = lineas[0];
+            // Se busca en la línea y, si no está, en el documento completo
+            const campo = (...nombres) => {
+                for (const n of nombres) {
+                    let v = textoNodo(primeraLinea, n) || textoNodo(xmlDoc, n);
+                    if (v !== "") return v;
+                }
+                return "";
+            };
+
+            let valProv = campo("PROV");
+            let valMun = campo("MUN_CAT", "MUNICIPIO", "MUN");
+            let valAgregado = campo("AGREGADO") || "0";
+            let valZona = campo("ZONA") || "0";
+            let valPoligono = campo("POLIGONO");
+            let valParcela = campo("PARCELA");
+            let valRecinto = campo("RECINTO");
+            let valUso = textoNodo(primeraLinea, "PARCELA_AGRICOLA");
 
             document.getElementById("provincia").textContent = valProv;
             document.getElementById("municipio").textContent = valMun;
@@ -1218,25 +1281,29 @@ function cargarXML(event) {
 
             document.getElementById("referencia").value = `${valProv}-${valMun}-${valAgregado}-${valZona}-${valPoligono}-${valParcela}-${valRecinto}`;
 
-            // --- Limpiar capas anteriores ---
+            // El recinto rojo de una búsqueda anterior ya no corresponde a este XML
             if (recintoLayer) { map.removeLayer(recintoLayer); recintoLayer = null; }
-            drawnItems.clearLayers();
-
-            const colorSeleccionado = document.getElementById("colorElemento").value;
-            const opacidadSeleccionada = parseFloat(document.getElementById("opacidadElemento").value);
 
             let sumaSuperficie = 0;
-            let geometrias = 0;
-            const sinGeometria = [];
-            const arrayObservaciones = [];
+            for (let k = 0; k < lineas.length; k++) {
+                let num = aNumero(textoNodo(lineas[k], "DN_SURFACE"));
+                if (!isNaN(num)) sumaSuperficie += num;
+            }
+            document.getElementById("superficie").textContent = sumaSuperficie > 0 ? (sumaSuperficie / 10000).toFixed(4) : "";
 
-            lineas.forEach((linea, i) => {
-                const etiquetaTexto = valorCampo(linea, "PARCELA_AGRICOLA");
-                const superficieTexto = valorCampo(linea, "DN_SURFACE");
-                const wktTexto = valorCampo(linea, "WKT");
+            drawnItems.clearLayers();
 
-                const sup = numeroES(superficieTexto);
-                if (!isNaN(sup)) sumaSuperficie += sup;
+            let colorSeleccionado = document.getElementById("colorElemento").value;
+            let opacidadSeleccionada = parseFloat(document.getElementById("opacidadElemento").value);
+
+            let arrayObservaciones = [];
+            let poligonosCargados = 0;
+            let lineasSinGeometria = 0;
+
+            for (let i = 0; i < lineas.length; i++) {
+                let wktText = textoNodo(lineas[i], "WKT");
+                let etiquetaTexto = textoNodo(lineas[i], "PARCELA_AGRICOLA");
+                let superficieTexto = textoNodo(lineas[i], "DN_SURFACE");
 
                 if (etiquetaTexto && superficieTexto) {
                     arrayObservaciones.push(etiquetaTexto + " " + superficieTexto + " m2");
@@ -1244,44 +1311,48 @@ function cargarXML(event) {
                     arrayObservaciones.push(etiquetaTexto + " m2");
                 }
 
-                const poligonos = wktTexto ? parsearWKT(wktTexto) : [];
-                if (poligonos.length === 0) {
-                    sinGeometria.push(i + 1);
-                    return;
-                }
+                let poligonos = wktText ? extraerPoligonosWKT(wktText) : [];
+                if (poligonos.length === 0) { lineasSinGeometria++; continue; }
 
-                const latLngs = poligonos.map(anillos => anillos.map(anillo => anillo.map(aLatLng)));
-                const polygon = L.polygon(latLngs.length === 1 ? latLngs[0] : latLngs, {
-                    color: colorSeleccionado,
-                    weight: 3,
-                    fillColor: colorSeleccionado,
-                    fillOpacity: opacidadSeleccionada
-                });
+                let tooltipPuesto = false;
+                poligonos.forEach(anillos => {
+                    let latLngs = anillos
+                        .map(anillo => anillo.map(convertirCoord))
+                        .filter(anillo => anillo.length >= 3);
+                    if (latLngs.length === 0) return;
 
-                if (etiquetaTexto !== "") {
-                    polygon.bindTooltip(etiquetaTexto, {
-                        permanent: true,
-                        direction: 'center',
-                        className: 'etiqueta-texto-mapa'
+                    let polygon = L.polygon(latLngs, {
+                        color: colorSeleccionado,
+                        weight: 3,
+                        fillColor: colorSeleccionado,
+                        fillOpacity: opacidadSeleccionada
                     });
-                }
 
-                configurarEventosCapa(polygon);
-                drawnItems.addLayer(polygon);
-                geometrias++;
-            });
+                    if (etiquetaTexto !== "" && !tooltipPuesto) {
+                        polygon.bindTooltip(etiquetaTexto, {
+                            permanent: true,
+                            direction: 'center',
+                            className: 'etiqueta-texto-mapa'
+                        });
+                        tooltipPuesto = true;
+                    }
 
-            document.getElementById("superficie").textContent = sumaSuperficie > 0 ? (sumaSuperficie / 10000).toFixed(4) : "";
+                    configurarEventosCapa(polygon);
+                    drawnItems.addLayer(polygon);
+                    poligonosCargados++;
+                });
+            }
+
             document.getElementById("txtObservaciones").value = arrayObservaciones.join(", ");
 
-            if (geometrias > 0) {
+            if (drawnItems.getLayers().length > 0) {
                 map.invalidateSize();
                 map.fitBounds(drawnItems.getBounds(), { padding: [20, 20] });
             }
 
-            let msg = `XML cargado: ${lineas.length} línea(s), ${geometrias} geometría(s) dibujada(s).`;
-            if (sinGeometria.length > 0) {
-                msg += `\nLíneas sin geometría WKT válida: ${sinGeometria.join(", ")}.`;
+            let msg = `XML cargado.\n- Líneas de declaración: ${lineas.length}\n- Polígonos dibujados: ${poligonosCargados}`;
+            if (lineasSinGeometria > 0) {
+                msg += `\n- Líneas sin geometría WKT válida: ${lineasSinGeometria}`;
             }
             alert(msg);
         } catch (err) {
@@ -1425,19 +1496,12 @@ function cargarKML(event) {
 }
 
 async function buscarSIGPACPorReferencia(referencia){
-    const p = referencia.split("-");
+    const p = referencia.split("-").map(x => x.trim());
     if(p.length !== 7) throw new Error("Formato inválido");
-
-    document.getElementById("provincia").textContent = p[0];
-    document.getElementById("municipio").textContent = p[1];
-    document.getElementById("agregado").textContent = p[2];
-    document.getElementById("zona").textContent = p[3];
-    document.getElementById("poligono").textContent = p[4];
-    document.getElementById("parcela").textContent = p[5];
-    document.getElementById("recinto").textContent = p[6];
 
     document.getElementById("inputControlador").value = "";
     document.getElementById("inputUsoObs").value = "";
+    document.getElementById("inputRegadio").value = "";
     document.getElementById("inputAlmendro").value = "";
     document.getElementById("inputAvellano").value = "";
     document.getElementById("inputAlgarrobo").value = "";
@@ -1447,28 +1511,7 @@ async function buscarSIGPACPorReferencia(referencia){
     document.getElementById("txtObservaciones").value = "";
     document.getElementById("txtIncidencias").value = "";
 
-    const url = `https://sigpac-hubcloud.es/servicioconsultassigpac/query/recinfo/${p[0]}/${p[1]}/${p[2]}/${p[3]}/${p[4]}/${p[5]}/${p[6]}.geojson`;
-
-    const response = await fetch(url);
-    if(!response.ok) throw new Error("Error en servicio SIGPAC");
-    const geojson = await response.json();
-
-    if(recintoLayer){ map.removeLayer(recintoLayer); }
-
-    recintoLayer = L.geoJSON(geojson, {
-        color: "red",
-        weight: 3,
-        fillColor: "red",
-        fillOpacity: 0.15
-    }).addTo(map);
-
-    map.invalidateSize();
-    map.fitBounds(recintoLayer.getBounds(), { padding: [20, 20] });
-
-    const props = geojson.features?.[0]?.properties || {};
-    document.getElementById("uso").textContent = props.uso_sigpac || props.uso || "";
-    document.getElementById("superficie").textContent = props.superficie !== undefined ? props.superficie : "";
-    document.getElementById("coefreg").textContent = props.coef_regadio !== undefined ? props.coef_regadio : (props.coefreg || "0");
+    await cargarRecinto(p);
 }
 
 async function procesarLotes(event) {
