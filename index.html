@@ -268,7 +268,7 @@ table.tabla-sigpac td span {
     float: right;
 }
 
-/* Áreas de texto: Observaciones e Incidencias respetan saltos de línea y se alinean a la izquierda */
+/* Áreas de texto de Observaciones e Incidencias */
 textarea {
     width: 100%;
     box-sizing: border-box;
@@ -286,6 +286,24 @@ textarea {
 #txtObservaciones,
 #txtIncidencias {
     height: 60px;
+}
+
+/* Vista imprimible de Observaciones: mismo tamaño que el casillero, respeta saltos de línea */
+#obsVista {
+    display: none;
+    width: 100%;
+    box-sizing: border-box;
+    height: 60px;
+    overflow: hidden;
+    font-family: Arial, sans-serif;
+    font-size: 8.5px;
+    line-height: 1.3;
+    border: 1px solid #000;
+    background: #fff;
+    padding: 3px 5px;
+    text-align: left;
+    white-space: pre-wrap;
+    word-wrap: break-word;
 }
 
 /* Caja de firma digital adaptada */
@@ -553,6 +571,7 @@ textarea {
                 <div>
                     <div class="etiqueta-seccion">Observaciones:</div>
                     <textarea id="txtObservaciones" placeholder=""></textarea>
+                    <div id="obsVista"></div>
                 </div>
                 <div style="position: relative;">
                     <div class="etiqueta-seccion">
@@ -975,27 +994,28 @@ window.aplicarEstiloACapaSeleccionada = function() {
 };
 
 // ---------------------------------------------------------------
+// Observaciones: copia del texto a la vista imprimible (con saltos de línea)
+// ---------------------------------------------------------------
+function sincronizarObservaciones() {
+    const ta = document.getElementById("txtObservaciones");
+    document.getElementById("obsVista").textContent = ta.value;
+}
+
+// ---------------------------------------------------------------
 // Observaciones de figuras dibujadas (denominación + m²)
 // ---------------------------------------------------------------
 function anadirObservacion(texto) {
     const ta = document.getElementById("txtObservaciones");
     const actual = ta.value.trim();
-    ta.value = actual !== "" ? actual + ", " + texto : texto;
+    ta.value = actual !== "" ? actual + "\n" + texto : texto;
+    sincronizarObservaciones();
 }
 
 function quitarObservacion(texto) {
     const ta = document.getElementById("txtObservaciones");
-    let v = ta.value;
-    if (v === texto) {
-        v = "";
-    } else if (v.startsWith(texto + ", ")) {
-        v = v.slice(texto.length + 2);
-    } else if (v.endsWith(", " + texto)) {
-        v = v.slice(0, -(texto.length + 2));
-    } else {
-        v = v.replace(", " + texto, "").replace(texto + ", ", "");
-    }
-    ta.value = v;
+    const lineas = ta.value.split("\n").filter(l => l.trim() !== texto);
+    ta.value = lineas.join("\n");
+    sincronizarObservaciones();
 }
 
 function calcularObservacionFigura(layer) {
@@ -1352,7 +1372,8 @@ function cargarXML(event) {
                 });
             }
 
-            document.getElementById("txtObservaciones").value = arrayObservaciones.join(", ");
+            document.getElementById("txtObservaciones").value = arrayObservaciones.join("\n");
+            sincronizarObservaciones();
 
             if (drawnItems.getLayers().length > 0) {
                 map.invalidateSize();
@@ -1518,6 +1539,7 @@ async function buscarSIGPACPorReferencia(referencia){
     document.getElementById("inputPistacho").value = "";
     document.getElementById("inputOtros").value = "";
     document.getElementById("txtObservaciones").value = "";
+    sincronizarObservaciones();
     document.getElementById("txtIncidencias").value = "";
 
     await cargarRecinto(p);
@@ -1575,14 +1597,39 @@ async function procesarLotes(event) {
     reader.readAsText(file);
 }
 
-async function ejecutarGenerarPDFPorLotes(nombrePersonalizado){
+// Prepara la ficha para capturarla: oculta controles y muestra Observaciones como texto
+function prepararCaptura() {
     const firmaBox = document.getElementById("firmaBox");
-    const textoFirmaOriginal = firmaBox.innerHTML;
+    const textoFirma = firmaBox.innerHTML;
     firmaBox.innerHTML = "";
 
     document.querySelectorAll('.btn-desplegable, .modal-desplegable').forEach(el => el.style.display = 'none');
     const toolbars = document.querySelectorAll('.leaflet-draw, .controles-estilo-mapa');
     toolbars.forEach(tb => tb.style.display = 'none');
+
+    sincronizarObservaciones();
+    document.getElementById("txtObservaciones").style.display = "none";
+    document.getElementById("obsVista").style.display = "block";
+
+    return { firmaBox, textoFirma, toolbars };
+}
+
+// Restaura la ficha tras la captura
+function restaurarCaptura(estado) {
+    estado.firmaBox.innerHTML = estado.textoFirma;
+    document.querySelectorAll('.btn-desplegable').forEach(el => el.style.display = '');
+    estado.toolbars.forEach(tb => tb.style.display = '');
+
+    document.getElementById("txtObservaciones").style.display = "";
+    document.getElementById("obsVista").style.display = "none";
+
+    document.getElementById("capturaMapa").style.display = "none";
+    document.getElementById("mapPreview").style.display = "block";
+    map.invalidateSize();
+}
+
+async function ejecutarGenerarPDFPorLotes(nombrePersonalizado){
+    const estado = prepararCaptura();
 
     await new Promise(r => setTimeout(r, 800));
 
@@ -1616,12 +1663,7 @@ async function ejecutarGenerarPDFPorLotes(nombrePersonalizado){
         await html2pdf().set(opcionesPDF).from(elementoFicha).save();
 
     } finally {
-        firmaBox.innerHTML = textoFirmaOriginal;
-        document.querySelectorAll('.btn-desplegable').forEach(el => el.style.display = '');
-        toolbars.forEach(tb => tb.style.display = '');
-        document.getElementById("capturaMapa").style.display = "none";
-        document.getElementById("mapPreview").style.display = "block";
-        map.invalidateSize();
+        restaurarCaptura(estado);
     }
 }
 
@@ -1635,15 +1677,8 @@ async function generarPDF(){
     const recinto = document.getElementById("recinto").textContent.trim() || "REC";
 
     const nombreArchivoPDF = `${prov}-${mun}-${agregado}-${zona}-${poligono}-${parcela}-${recinto}`;
-    
-    const firmaBox = document.getElementById("firmaBox");
-    const textoFirmaOriginal = firmaBox.innerHTML;
-    firmaBox.innerHTML = "";
 
-    document.querySelectorAll('.btn-desplegable, .modal-desplegable').forEach(el => el.style.display = 'none');
-
-    const toolbars = document.querySelectorAll('.leaflet-draw, .controles-estilo-mapa');
-    toolbars.forEach(tb => tb.style.display = 'none');
+    const estado = prepararCaptura();
 
     await new Promise(r => setTimeout(r, 800));
 
@@ -1680,14 +1715,7 @@ async function generarPDF(){
         console.error("Error al generar el PDF:", error);
         alert("Hubo un error al generar el PDF.");
     } finally {
-        firmaBox.innerHTML = textoFirmaOriginal;
-
-        document.querySelectorAll('.btn-desplegable').forEach(el => el.style.display = '');
-        toolbars.forEach(tb => tb.style.display = '');
-        
-        document.getElementById("capturaMapa").style.display = "none";
-        document.getElementById("mapPreview").style.display = "block";
-        map.invalidateSize();
+        restaurarCaptura(estado);
     }
 }
 
@@ -1704,8 +1732,12 @@ function borrarDatos() {
 
     // Campos de control
     ["inputControlador","inputUsoObs","inputRegadio","inputAlmendro","inputAvellano",
-     "inputAlgarrobo","inputNogal","inputPistacho","inputOtros","txtObservaciones","txtIncidencias"]
+     "inputAlgarrobo","inputNogal","inputPistacho","inputOtros","txtIncidencias"]
         .forEach(id => document.getElementById(id).value = "");
+
+    // Observaciones (textarea + vista imprimible)
+    document.getElementById("txtObservaciones").value = "";
+    sincronizarObservaciones();
 
     // Checkboxes
     document.querySelectorAll('#ficha input[type="checkbox"]').forEach(c => c.checked = false);
@@ -1721,6 +1753,9 @@ function borrarDatos() {
     drawnItems.clearLayers();
     map.invalidateSize();
 }
+
+// Mantiene la vista imprimible sincronizada mientras se escribe
+document.getElementById("txtObservaciones").addEventListener("input", sincronizarObservaciones);
 </script>
 
 </body>
