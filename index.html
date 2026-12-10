@@ -268,10 +268,9 @@ table.tabla-sigpac td span {
     float: right;
 }
 
-/* Áreas de texto con altura ajustada a 60px */
+/* Áreas de texto: Observaciones e Incidencias respetan saltos de línea y se alinean a la izquierda */
 textarea {
     width: 100%;
-    height: 60px;
     box-sizing: border-box;
     resize: none;
     font-family: Arial, sans-serif;
@@ -279,6 +278,14 @@ textarea {
     font-size: 8.5px;
     border: 1px solid #000;
     background: #fff;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow: hidden;
+}
+
+#txtObservaciones,
+#txtIncidencias {
+    height: 60px;
 }
 
 /* Caja de firma digital adaptada */
@@ -427,6 +434,8 @@ textarea {
     <label style="padding: 6px 10px; background: #dc3545; color: white; cursor: pointer; border-radius: 4px; font-size: 13px; font-weight: bold;">
         LOTES <input type="file" id="cargarLotesInput" accept=".txt,.csv" style="display: none;" onchange="procesarLotes(event)">
     </label>
+    <!-- Botón BORRAR DATOS -->
+    <button onclick="borrarDatos()" style="padding: 6px 10px; background: #ffc107; color: #000; border: none; cursor: pointer; border-radius: 4px; font-weight: bold;">BORRAR DATOS</button>
     <button onclick="generarPDF()" style="padding: 6px 10px; background: #28a745; color: white; border: none; cursor: pointer; border-radius: 4px; margin-left: auto;">Generar PDF</button>
 </div>
 
@@ -1680,6 +1689,37 @@ async function generarPDF(){
         document.getElementById("mapPreview").style.display = "block";
         map.invalidateSize();
     }
+}
+
+// ---------------------------------------------------------------
+// Borrado de datos: deja la ficha en blanco
+// ---------------------------------------------------------------
+function borrarDatos() {
+    if (!confirm("¿Borrar todos los datos de la ficha? Esta acción no se puede deshacer.")) return;
+
+    // Cabecera SIGPAC
+    ["provincia","municipio","agregado","zona","poligono","parcela","recinto","uso","superficie","coefreg"]
+        .forEach(id => document.getElementById(id).textContent = "");
+    document.getElementById("referencia").value = "";
+
+    // Campos de control
+    ["inputControlador","inputUsoObs","inputRegadio","inputAlmendro","inputAvellano",
+     "inputAlgarrobo","inputNogal","inputPistacho","inputOtros","txtObservaciones","txtIncidencias"]
+        .forEach(id => document.getElementById(id).value = "");
+
+    // Checkboxes
+    document.querySelectorAll('#ficha input[type="checkbox"]').forEach(c => c.checked = false);
+
+    // Fecha se restablece a hoy (la firma no se toca)
+    const ahora = new Date();
+    document.getElementById("fechaControl").value =
+        String(ahora.getDate()).padStart(2,'0') + "/" +
+        String(ahora.getMonth()+1).padStart(2,'0') + "/" + ahora.getFullYear();
+
+    // Quitar recinto y figuras dibujadas del mapa
+    if (recintoLayer) { map.removeLayer(recintoLayer); recintoLayer = null; }
+    drawnItems.clearLayers();
+    map.invalidateSize();
 }
 </script>
 
