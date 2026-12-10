@@ -288,8 +288,9 @@ textarea {
     height: 60px;
 }
 
-/* Vista imprimible de Observaciones: mismo tamaño que el casillero, respeta saltos de línea */
-#obsVista {
+/* Vistas imprimibles de Observaciones e Incidencias: mismo tamaño que el casillero, respetan saltos de línea */
+#obsVista,
+#incVista {
     display: none;
     width: 100%;
     box-sizing: border-box;
@@ -579,6 +580,7 @@ textarea {
                         <button type="button" class="btn-desplegable" onclick="toggleModal('modalIncidencias', event)">+ Incidencias</button>
                     </div>
                     <textarea id="txtIncidencias" placeholder=""></textarea>
+                    <div id="incVista"></div>
                     
                     <!-- Desplegable de Incidencias con Búsqueda REGEX -->
                     <div id="modalIncidencias" class="modal-desplegable" style="width: 280px;">
@@ -849,11 +851,8 @@ function seleccionarItem(tipo, textoSeleccionado) {
     } else {
         let txtArea = document.getElementById("txtIncidencias");
         let actual = txtArea.value.trim();
-        if (actual !== "") {
-            txtArea.value = actual + ", " + textoSeleccionado;
-        } else {
-            txtArea.value = textoSeleccionado;
-        }
+        txtArea.value = actual !== "" ? actual + "\n" + textoSeleccionado : textoSeleccionado;
+        sincronizarIncidencias();
         document.getElementById("modalIncidencias").style.display = "none";
     }
 }
@@ -994,11 +993,14 @@ window.aplicarEstiloACapaSeleccionada = function() {
 };
 
 // ---------------------------------------------------------------
-// Observaciones: copia del texto a la vista imprimible (con saltos de línea)
+// Vistas imprimibles de Observaciones e Incidencias (respetan saltos de línea)
 // ---------------------------------------------------------------
 function sincronizarObservaciones() {
-    const ta = document.getElementById("txtObservaciones");
-    document.getElementById("obsVista").textContent = ta.value;
+    document.getElementById("obsVista").textContent = document.getElementById("txtObservaciones").value;
+}
+
+function sincronizarIncidencias() {
+    document.getElementById("incVista").textContent = document.getElementById("txtIncidencias").value;
 }
 
 // ---------------------------------------------------------------
@@ -1541,6 +1543,7 @@ async function buscarSIGPACPorReferencia(referencia){
     document.getElementById("txtObservaciones").value = "";
     sincronizarObservaciones();
     document.getElementById("txtIncidencias").value = "";
+    sincronizarIncidencias();
 
     await cargarRecinto(p);
 }
@@ -1597,7 +1600,7 @@ async function procesarLotes(event) {
     reader.readAsText(file);
 }
 
-// Prepara la ficha para capturarla: oculta controles y muestra Observaciones como texto
+// Prepara la ficha para capturarla: oculta controles y muestra Observaciones e Incidencias como texto
 function prepararCaptura() {
     const firmaBox = document.getElementById("firmaBox");
     const textoFirma = firmaBox.innerHTML;
@@ -1608,8 +1611,11 @@ function prepararCaptura() {
     toolbars.forEach(tb => tb.style.display = 'none');
 
     sincronizarObservaciones();
+    sincronizarIncidencias();
     document.getElementById("txtObservaciones").style.display = "none";
     document.getElementById("obsVista").style.display = "block";
+    document.getElementById("txtIncidencias").style.display = "none";
+    document.getElementById("incVista").style.display = "block";
 
     return { firmaBox, textoFirma, toolbars };
 }
@@ -1622,6 +1628,8 @@ function restaurarCaptura(estado) {
 
     document.getElementById("txtObservaciones").style.display = "";
     document.getElementById("obsVista").style.display = "none";
+    document.getElementById("txtIncidencias").style.display = "";
+    document.getElementById("incVista").style.display = "none";
 
     document.getElementById("capturaMapa").style.display = "none";
     document.getElementById("mapPreview").style.display = "block";
@@ -1732,12 +1740,14 @@ function borrarDatos() {
 
     // Campos de control
     ["inputControlador","inputUsoObs","inputRegadio","inputAlmendro","inputAvellano",
-     "inputAlgarrobo","inputNogal","inputPistacho","inputOtros","txtIncidencias"]
+     "inputAlgarrobo","inputNogal","inputPistacho","inputOtros"]
         .forEach(id => document.getElementById(id).value = "");
 
-    // Observaciones (textarea + vista imprimible)
+    // Observaciones e Incidencias (textarea + vista imprimible)
     document.getElementById("txtObservaciones").value = "";
     sincronizarObservaciones();
+    document.getElementById("txtIncidencias").value = "";
+    sincronizarIncidencias();
 
     // Checkboxes
     document.querySelectorAll('#ficha input[type="checkbox"]').forEach(c => c.checked = false);
@@ -1754,8 +1764,9 @@ function borrarDatos() {
     map.invalidateSize();
 }
 
-// Mantiene la vista imprimible sincronizada mientras se escribe
+// Mantienen las vistas imprimibles sincronizadas mientras se escribe
 document.getElementById("txtObservaciones").addEventListener("input", sincronizarObservaciones);
+document.getElementById("txtIncidencias").addEventListener("input", sincronizarIncidencias);
 </script>
 
 </body>
